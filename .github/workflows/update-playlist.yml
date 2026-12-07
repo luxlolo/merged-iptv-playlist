@@ -1,0 +1,79 @@
+name: Update merged IPTV playlist
+
+on:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  merge-playlists:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Merge Hong Kong, Taiwan, and Japan playlists
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+
+          const sources = [
+            "https://iptv-org.github.io/iptv/countries/hk.m3u",
+            "https://iptv-org.github.io/iptv/countries/tw.m3u",
+            "https://iptv-org.github.io/iptv/countries/jp.m3u",
+          ];
+
+          async function fetchPlaylist(url) {
+            const response = await fetch(url, {
+              signal: AbortSignal.timeout(30000),
+            });
+            if (!response.ok) {
+              throw new Error(`Failed to fetch ${url}: HTTP ${response.status}`);
+            }
+
+            const text = (await response.text()).replace(/^\uFEFF/, "").trim();
+            const lines = text.split(/\r?\n/);
+            if (!lines[0]?.startsWith("#EXTM3U")) {
+              throw new Error(`Invalid M3U playlist from ${url}`);
+            }
+
+            return lines.slice(1).filter((line) => line.trim() !== "");
+          }
+
+          (async () => {
+            const playlists = await Promise.all(sources.map(fetchPlaylist));
+            const channels = playlists.flat();
+            if (channels.length === 0) {
+              throw new Error("The source playlists contained no channels");
+            }
+
+            fs.writeFileSync(
+              "playlist.m3u",
+              ["#EXTM3U", ...channels].join("\n") + "\n",
+            );
+            console.log(`Merged ${channels.length} playlist lines`);
+          })().catch((error) => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          NODE
+
+      - name: Commit and push changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add playlist.m3u
+          if git diff --cached --quiet; then
+            echo "Playlist is unchanged"
+          else
+            git commit -m "chore: update merged IPTV playlist"
+            git push
+          fi
